@@ -237,6 +237,40 @@ function MediaCloseIcon() {
     }),
   });
 }
+function MediaArrowIcon({ dir }) {
+  const d = dir === "prev" ? "M14.5 6.5 8.5 12l6 5.5" : "M9.5 6.5 15.5 12l-6 5.5";
+  return j.jsx("svg", {
+    viewBox: "0 0 24 24",
+    width: "22",
+    height: "22",
+    "aria-hidden": "true",
+    focusable: "false",
+    children: j.jsx("path", {
+      d,
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: 2.2,
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+    }),
+  });
+}
+function containedMediaBox(el) {
+  const nw = el.tagName === "VIDEO" ? el.videoWidth : el.naturalWidth;
+  const nh = el.tagName === "VIDEO" ? el.videoHeight : el.naturalHeight;
+  if (!nw || !nh) return null;
+  const rect = el.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  const scale = Math.min(rect.width / nw, rect.height / nh);
+  const w = nw * scale;
+  const h = nh * scale;
+  const left = rect.left + (rect.width - w) / 2;
+  const top = rect.top + (rect.height - h) / 2;
+  return { left, top, right: left + w, bottom: top + h };
+}
+function pointInBox(box, x, y) {
+  return !!box && x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+}
 let mediaLightboxRoot = null;
 function closeMediaLightbox() {
   if (mediaLightboxRoot) mediaLightboxRoot.render(null);
@@ -272,6 +306,9 @@ function MediaLightbox({ items, startIndex, opener, onClose }) {
   const [phase, setPhase] = we.useState(initialUrl ? "ready" : "loading");
   const [message, setMessage] = we.useState("");
   const [attempt, setAttempt] = we.useState(0);
+  const [zoomed, setZoomed] = we.useState(false);
+  const stageRef = we.useRef(null);
+  const gestureRef = we.useRef({ x: 0, y: 0, moved: false });
   const item = items[index];
   const several = items.length > 1;
   indexRef.current = index;
@@ -360,6 +397,7 @@ function MediaLightbox({ items, startIndex, opener, onClose }) {
         const delta = event.key === "ArrowLeft" ? -1 : 1;
         const next = (indexRef.current + delta + items.length) % items.length;
         const cached = cachedMediaUrl(items[next].path);
+        setZoomed(false);
         setAttempt(0);
         setIndex(next);
         if (cached) {
@@ -392,9 +430,23 @@ function MediaLightbox({ items, startIndex, opener, onClose }) {
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [items.length, onClose, several]);
+  we.useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return undefined;
+    if (!zoomed) {
+      stage.scrollTo(0, 0);
+      return undefined;
+    }
+    const frame = window.requestAnimationFrame(() => {
+      stage.scrollLeft = Math.max(0, (stage.scrollWidth - stage.clientWidth) / 2);
+      stage.scrollTop = Math.max(0, (stage.scrollHeight - stage.clientHeight) / 2);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [zoomed, url]);
   function step(delta) {
     const next = (index + delta + items.length) % items.length;
     const cached = cachedMediaUrl(items[next].path);
+    setZoomed(false);
     setAttempt(0);
     setIndex(next);
     if (cached) {
@@ -419,8 +471,94 @@ function MediaLightbox({ items, startIndex, opener, onClose }) {
     setPhase("error");
     setMessage("This file didn't load. The link may have expired.");
   }
+  function onStagePointerDown(event) {
+    gestureRef.current = { x: event.clientX, y: event.clientY, moved: false };
+  }
+  function onStagePointerMove(event) {
+    const gesture = gestureRef.current;
+    if (!gesture) return;
+    if (Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) > 8) gesture.moved = true;
+  }
+  function onStageClick(event) {
+    if (gestureRef.current && gestureRef.current.moved) {
+      gestureRef.current.moved = false;
+      return;
+    }
+    if (event.target.closest("button, a, .media-stage-status")) return;
+    const stage = stageRef.current;
+    if (
+      stage &&
+      event.target === stage &&
+      (event.offsetX > stage.clientWidth || event.offsetY > stage.clientHeight)
+    ) {
+      return;
+    }
+    const media = event.target.closest("img, video");
+    if (media && media.tagName === "IMG") {
+      const box = containedMediaBox(media);
+      if (!box || pointInBox(box, event.clientX, event.clientY)) {
+        setZoomed((current) => !current);
+        return;
+      }
+      onClose();
+      return;
+    }
+    if (media && media.tagName === "VIDEO") {
+      const box = containedMediaBox(media);
+      if (!box || pointInBox(box, event.clientX, event.clientY)) return;
+      event.preventDefault();
+      onClose();
+      return;
+    }
+    onClose();
+  }
   if (!item) return null;
   const label = item.caption || item.name;
+  const sheetClass = `media-sheet${item.kind === "video" ? " is-video" : ""}${zoomed ? " is-zoomed" : ""}`;
+  const stageClass = `media-stage${zoomed ? " is-zoomed" : ""}`;
+  const mediaNode =
+    phase === "ready" && url
+      ? item.kind === "video"
+        ? j.jsx(
+            "video",
+            {
+              src: url,
+              controls: true,
+              playsInline: true,
+              preload: "metadata",
+              onError: onMediaError,
+            },
+            item.path,
+          )
+        : j.jsx(
+            "img",
+            {
+              src: url,
+              alt: label,
+              draggable: false,
+              onError: onMediaError,
+            },
+            item.path,
+          )
+      : phase === "error"
+        ? j.jsxs("div", {
+            className: "media-stage-status",
+            role: "alert",
+            children: [
+              j.jsx("p", { children: message || "Could not open this file." }),
+              j.jsx("button", {
+                type: "button",
+                className: "media-retry",
+                onClick: retry,
+                children: "Retry",
+              }),
+            ],
+          })
+        : j.jsx("p", {
+            className: "media-stage-status",
+            role: "status",
+            children: "Loading…",
+          });
   return j.jsx("div", {
     className: "media-lightbox",
     role: "presentation",
@@ -429,13 +567,22 @@ function MediaLightbox({ items, startIndex, opener, onClose }) {
     },
     children: j.jsxs("div", {
       ref: dialogRef,
-      className: "media-sheet",
+      className: sheetClass,
       role: "dialog",
       "aria-modal": "true",
       "aria-labelledby": "media-lightbox-title",
       children: [
+        j.jsx("div", {
+          ref: stageRef,
+          className: stageClass,
+          "data-zoomed": zoomed ? "true" : "false",
+          onPointerDown: onStagePointerDown,
+          onPointerMove: onStagePointerMove,
+          onClick: onStageClick,
+          children: mediaNode,
+        }),
         j.jsxs("div", {
-          className: "media-bar",
+          className: "media-float",
           children: [
             j.jsx("button", {
               id: "media-lightbox-close",
@@ -446,16 +593,13 @@ function MediaLightbox({ items, startIndex, opener, onClose }) {
               children: j.jsx(MediaCloseIcon, {}),
             }),
             j.jsxs("div", {
-              className: "media-bar-copy",
+              className: "media-pill",
               children: [
                 j.jsx("p", {
                   id: "media-lightbox-title",
                   className: "media-lightbox-title",
                   children: label,
                 }),
-                item.caption && item.caption !== item.name
-                  ? j.jsx("p", { className: "media-lightbox-file", children: item.name })
-                  : null,
                 several
                   ? j.jsx("p", {
                       className: "media-lightbox-count",
@@ -470,75 +614,31 @@ function MediaLightbox({ items, startIndex, opener, onClose }) {
                   href: url,
                   target: "_blank",
                   rel: "noreferrer",
-                  children: "Open in new tab",
+                  children: "Open original",
                 })
               : j.jsx("span", {
                   className: "media-open is-waiting",
                   "aria-hidden": "true",
-                  children: "Open in new tab",
+                  children: "Open original",
                 }),
           ],
         }),
-        j.jsx("div", {
-          className: "media-stage",
-          children:
-            phase === "ready" && url
-              ? item.kind === "video"
-                ? j.jsx(
-                    "video",
-                    {
-                      src: url,
-                      controls: true,
-                      playsInline: true,
-                      preload: "metadata",
-                      onError: onMediaError,
-                    },
-                    item.path,
-                  )
-                : j.jsx(
-                    "img",
-                    {
-                      src: url,
-                      alt: label,
-                      onError: onMediaError,
-                    },
-                    item.path,
-                  )
-              : phase === "error"
-                ? j.jsxs("div", {
-                    className: "media-stage-status",
-                    role: "alert",
-                    children: [
-                      j.jsx("p", { children: message || "Could not open this file." }),
-                      j.jsx("button", {
-                        type: "button",
-                        className: "media-retry",
-                        onClick: retry,
-                        children: "Retry",
-                      }),
-                    ],
-                  })
-                : j.jsx("p", {
-                    className: "media-stage-status",
-                    role: "status",
-                    children: "Loading…",
-                  }),
-        }),
         several
-          ? j.jsxs("div", {
-              className: "media-nav",
-              children: [
-                j.jsx("button", {
-                  type: "button",
-                  onClick: () => step(-1),
-                  children: "Previous",
-                }),
-                j.jsx("button", {
-                  type: "button",
-                  onClick: () => step(1),
-                  children: "Next",
-                }),
-              ],
+          ? j.jsx("button", {
+              type: "button",
+              className: "media-arrow media-arrow-prev",
+              onClick: () => step(-1),
+              "aria-label": "Previous",
+              children: j.jsx(MediaArrowIcon, { dir: "prev" }),
+            })
+          : null,
+        several
+          ? j.jsx("button", {
+              type: "button",
+              className: "media-arrow media-arrow-next",
+              onClick: () => step(1),
+              "aria-label": "Next",
+              children: j.jsx(MediaArrowIcon, { dir: "next" }),
             })
           : null,
       ],
@@ -771,12 +871,14 @@ function manilaStamp(year, month, day, hh, mm, ss) {
 }
 function parseClock(rest) {
   if (!rest) return null;
-  const match = rest.match(/^\s*(?:,|\bat\b)?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?\b/i);
+  const match = rest.match(/^\s*(?:,|\bat\b)?\s*(?:(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?\b|(\d{1,2})\s*(am|pm)\b)/i);
   if (!match) return null;
-  let hh = Number(match[1]);
-  const mm = Number(match[2]);
-  const sec = match[3] ? Number(match[3]) : 0;
-  const ap = match[4] ? match[4].toLowerCase() : "";
+  const colon = match[1] != null;
+  let hh = Number(colon ? match[1] : match[5]);
+  const mm = colon ? Number(match[2]) : 0;
+  const sec = colon && match[3] ? Number(match[3]) : 0;
+  const apRaw = colon ? match[4] : match[6];
+  const ap = apRaw ? apRaw.toLowerCase() : "";
   if (mm > 59 || sec > 59) return null;
   if (ap) {
     if (hh < 1 || hh > 12) return null;
@@ -915,16 +1017,194 @@ function parseHistoryStamp(line, now, order) {
   return null;
 }
 function stripHistoryStamp(line, stamp) {
-  const text = `${line.slice(0, stamp.start)} ${line.slice(stamp.end)}`.replace(/\s+/g, " ").trim().replace(/^[-–—:|·•]+\s*/, "").replace(/\s*[-–—:|·•]+$/, "").trim();
+  let text = `${line.slice(0, stamp.start)} ${line.slice(stamp.end)}`.replace(/\s+/g, " ").trim();
+  text = text.replace(/^[-–—:|·•]+\s*/, "").replace(/\s*[-–—:|·•]+$/, "").trim();
+  text = text.replace(/^(?:at|on|around)\s+/i, "").replace(/\s+(?:at|on|around)$/i, "").trim();
+  text = text.replace(/\s+([,.;])/g, "$1").replace(/^[,;]\s*/, "").replace(/[;,]\s*$/, "").trim();
+  text = text.replace(/\.+$/, "").trim();
   return text || line.trim();
 }
-function historyEntries(text, now) {
-  const order = numericDateOrder(text);
-  const entries = historyLines(text).map((line, index) => {
-    const stamp = parseHistoryStamp(line, now, order);
-    if (!stamp) return { index, at: null, hasTime: false, text: line, raw: line };
-    return { index, at: stamp.at, hasTime: stamp.hasTime, text: stripHistoryStamp(line, stamp), raw: line };
-  });
+function widenHistoryStamp(line, stamp) {
+  let start = stamp.start;
+  let end = stamp.end;
+  const lead = line.slice(0, start).match(/(\b(?:at|on|around)\s+)$/i);
+  if (lead) start -= lead[0].length;
+  const trail = line.slice(end).match(/^\s*(?:Manila|PHT|Philippines|Philippine(?:\s+time)?)\b[.,]?/i);
+  if (trail) end += trail[0].length;
+  return { ...stamp, start, end };
+}
+function findDateStamps(line, now, order) {
+  const found = [];
+  let cursor = 0;
+  while (cursor < line.length && found.length < 12) {
+    const stamp = parseHistoryStamp(line.slice(cursor), now, order);
+    if (!stamp || stamp.end <= 0) break;
+    found.push({
+      at: stamp.at,
+      hasTime: stamp.hasTime,
+      start: cursor + stamp.start,
+      end: cursor + stamp.end,
+    });
+    cursor += stamp.end;
+  }
+  return found;
+}
+function clockFromMatch(match, atForm) {
+  let hh;
+  let mm;
+  let sec;
+  let ap;
+  if (atForm) {
+    hh = Number(match[1]);
+    mm = match[2] != null ? Number(match[2]) : 0;
+    sec = match[3] != null ? Number(match[3]) : 0;
+    ap = match[4] ? match[4].toLowerCase() : "";
+    if (match[2] == null && !ap) return null;
+  } else {
+    hh = Number(match[5]);
+    mm = match[6] != null ? Number(match[6]) : 0;
+    sec = match[7] != null ? Number(match[7]) : 0;
+    ap = match[8] ? match[8].toLowerCase() : "";
+    if (!ap) return null;
+  }
+  if (mm > 59 || sec > 59) return null;
+  if (ap) {
+    if (hh < 1 || hh > 12) return null;
+    if (ap === "pm" && hh < 12) hh += 12;
+    if (ap === "am" && hh === 12) hh = 0;
+  } else if (hh > 23) return null;
+  const digitAt = match[0].search(/\d/);
+  const start = match.index + (atForm ? 0 : digitAt);
+  const end = match.index + match[0].length;
+  return { hh, mm, sec, start, end };
+}
+function findStandaloneClocks(line, occupied) {
+  const re = /\bat\s+(\d{1,2})(?::(\d{2}))?(?::(\d{2}))?\s*(am|pm)?\b|(?:^|[\s(])(\d{1,2})(?::(\d{2}))?(?::(\d{2}))?\s*(am|pm)\b/gi;
+  const found = [];
+  let match;
+  while ((match = re.exec(line))) {
+    const clock = clockFromMatch(match, match[1] != null);
+    if (!clock) continue;
+    if (occupied.some((span) => clock.start < span.end && clock.end > span.start)) continue;
+    found.push(clock);
+  }
+  return found;
+}
+function eventAnchors(line, now, order) {
+  const dates = findDateStamps(line, now, order);
+  const clocks = findStandaloneClocks(line, dates);
+  return [...dates, ...clocks].map((anchor) => ({ start: anchor.start, end: anchor.end }));
+}
+function anchorsAreSeparated(line, anchors) {
+  const ordered = anchors.slice().sort((a, b) => a.start - b.start);
+  for (let i = 1; i < ordered.length; i += 1) {
+    const between = line.slice(ordered[i - 1].end, ordered[i].start);
+    if (/[.!?;]/.test(between)) return true;
+  }
+  return false;
+}
+function isSentenceBoundary(line, index) {
+  const ch = line[index];
+  if (ch !== "." && ch !== "!" && ch !== "?") return false;
+  if (!/^\s+\S/.test(line.slice(index + 1))) return false;
+  if (ch !== ".") return true;
+  const before = line.slice(0, index);
+  if (/(?:^|[^A-Za-z])(?:e\.g|i\.e|Mr|Mrs|Ms|Dr|Jr|Sr|St|vs|etc|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec|No|Fig|a\.m|p\.m)\s*$/i.test(before)) return false;
+  if (/\b[ap]\.m$/i.test(before)) return false;
+  return true;
+}
+function splitHistoryClauses(line) {
+  const parts = [];
+  let start = 0;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === ";") {
+      const chunk = line.slice(start, i).trim();
+      if (chunk) parts.push(chunk);
+      start = i + 1;
+      continue;
+    }
+    if (isSentenceBoundary(line, i)) {
+      const chunk = line.slice(start, i + 1).trim();
+      if (chunk) parts.push(chunk);
+      start = i + 1;
+    }
+  }
+  const tail = line.slice(start).trim();
+  if (tail) parts.push(tail);
+  return parts.length ? parts : [line];
+}
+function manilaParts(at) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: mh,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(at));
+  const pick = (type) => Number(parts.find((part) => part.type === type).value);
+  return { year: pick("year"), month: pick("month") - 1, day: pick("day") };
+}
+function parseHistoryClause(clause, now, order, carried) {
+  const dates = findDateStamps(clause, now, order);
+  const clocks = findStandaloneClocks(clause, dates);
+  if (dates.length > 1) {
+    const earliest = dates.slice().sort((a, b) => a.at - b.at || a.start - b.start)[0];
+    const last = dates[dates.length - 1];
+    return {
+      at: earliest.at,
+      hasTime: earliest.hasTime,
+      text: clause.replace(/\s+/g, " ").trim().replace(/\.+$/, ""),
+      dateParts: manilaParts(last.at),
+    };
+  }
+  if (dates.length === 1) {
+    let stamp = dates[0];
+    if (!stamp.hasTime && clocks.length === 1) {
+      const parts = manilaParts(stamp.at);
+      const clock = clocks[0];
+      const at = manilaStamp(parts.year, parts.month, parts.day, clock.hh, clock.mm, clock.sec);
+      if (at != null) {
+        stamp = {
+          at,
+          hasTime: true,
+          start: Math.min(stamp.start, clock.start),
+          end: Math.max(stamp.end, clock.end),
+        };
+      }
+    }
+    const widened = widenHistoryStamp(clause, stamp);
+    return {
+      at: widened.at,
+      hasTime: stamp.hasTime,
+      text: stripHistoryStamp(clause, widened),
+      dateParts: manilaParts(widened.at),
+    };
+  }
+  if (clocks.length >= 1 && carried) {
+    const chosen = clocks.slice().sort((a, b) => a.hh - b.hh || a.mm - b.mm || a.sec - b.sec || a.start - b.start)[0];
+    const at = manilaStamp(carried.year, carried.month, carried.day, chosen.hh, chosen.mm, chosen.sec);
+    if (at != null && clocks.length === 1) {
+      const widened = widenHistoryStamp(clause, { at, hasTime: true, start: chosen.start, end: chosen.end });
+      return { at, hasTime: true, text: stripHistoryStamp(clause, widened), dateParts: carried };
+    }
+    if (at != null) {
+      return {
+        at,
+        hasTime: true,
+        text: clause.replace(/\s+/g, " ").trim().replace(/\.+$/, ""),
+        dateParts: carried,
+      };
+    }
+  }
+  return {
+    at: null,
+    hasTime: false,
+    text: clause.replace(/\s+/g, " ").trim(),
+    dateParts: carried,
+  };
+}
+function orderHistoryEntries(entries) {
   const datedSlots = [];
   entries.forEach((entry, index) => {
     if (entry.at != null) datedSlots.push(index);
@@ -936,6 +1216,23 @@ function historyEntries(text, now) {
     next[slot] = ordered[index];
   });
   return next;
+}
+function historyEntries(text, now) {
+  const order = numericDateOrder(text);
+  const pieces = [];
+  historyLines(text).forEach((line) => {
+    const anchors = eventAnchors(line, now, order);
+    const clauses = anchors.length >= 2 && anchorsAreSeparated(line, anchors) ? splitHistoryClauses(line) : [line];
+    if (clauses.length < 2) pieces.push(line);
+    else pieces.push(...clauses);
+  });
+  let carried = null;
+  const entries = pieces.map((piece, index) => {
+    const parsed = parseHistoryClause(piece, now, order, carried);
+    if (parsed.dateParts) carried = parsed.dateParts;
+    return { index, at: parsed.at, hasTime: parsed.hasTime, text: parsed.text, raw: piece };
+  });
+  return orderHistoryEntries(entries);
 }
 function historyWhen(entry, now) {
   if (entry.at == null) return "";
@@ -1020,7 +1317,7 @@ function EventTimeline({ card, now }) {
 }
 function Jy({text:r}){const a=WS(r);return a.length<=1?j.jsx("p",{children:a[0]}):j.jsx("ul",{className:"clean",children:a.map(s=>j.jsx("li",{children:s},s))})}N_.createRoot(document.getElementById("root")).render(j.jsx(we.StrictMode,{children:j.jsx(sE,{})}));</script>
     <style rel="stylesheet" crossorigin>:root{--bg: #efeae1;--ink: #1c1915;--muted: #5e584f;--card: #fbf8f3;--line: #ddd4c6;--accent: #0e6b56;--accent-ink: #084838;--soft: #e7f3ee;--warn: #9a4d08;--warn-soft: #fff1df;--danger: #9f2331;--danger-soft: #fde8e8;color:var(--ink);background:var(--bg);font-family:Segoe UI,Avenir Next,sans-serif}*{box-sizing:border-box}body{margin:0;min-height:100dvh;font-size:17px;line-height:1.55;overflow-x:clip;background:radial-gradient(900px 280px at 50% -40px,rgba(14,107,86,.16),transparent 70%),var(--bg)}button,input,textarea,select{font:inherit}button{cursor:pointer}summary{list-style:none}summary::-webkit-details-marker{display:none}.wrap{max-width:40rem;margin:0 auto;padding:0 1rem 4rem;overflow-wrap:anywhere}.top{position:sticky;top:0;z-index:5;margin:0 -1rem;padding:.75rem 1rem .7rem;background:color-mix(in srgb,var(--bg) 90%,transparent);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}.brand{margin:0;font-size:.875rem;letter-spacing:.22em;font-weight:700;color:var(--accent)}h1{margin:.15rem 0 0;font-size:1.5rem;line-height:1.3}.row{display:flex;justify-content:space-between;gap:.75rem;align-items:flex-start}.live{margin:0;font-size:.875rem;line-height:1.4;color:var(--muted);display:flex;justify-content:flex-end;gap:.35rem;align-items:center}.dot{width:.5rem;height:.5rem;border-radius:99px;background:var(--warn)}.dot.on{background:var(--accent)}.linkish{background:none;border:0;padding:0;color:var(--ink);font-size:.9375rem;font-weight:700;text-decoration:underline;text-underline-offset:2px}.actions .linkish{justify-self:start;min-height:2.75rem;font-size:1.0625rem}.tabs{display:grid;grid-template-columns:1fr 1fr;gap:.25rem;margin-top:.75rem;padding:.25rem;background:var(--line);border-radius:1rem}.tabs button{height:2.85rem;font-size:1.0625rem;border:0;border-radius:.8rem;background:transparent;color:var(--muted);font-weight:700}.tabs button[aria-selected=true]{background:var(--card);color:var(--ink)}.list{display:grid;gap:1rem;margin-top:1rem}.card{position:relative;overflow:hidden;background:var(--card);border-radius:1.4rem;padding:1rem 1rem 1rem 1.15rem;box-shadow:0 1px #1c19150a,0 12px 32px #4430140f;scroll-margin-top:8rem}.card .bar{position:absolute;inset:0 auto 0 0;width:.35rem;background:var(--accent)}.card.overdue .bar{background:var(--danger)}.card.soon .bar{background:var(--warn)}.card.fresh{outline:2px solid var(--accent)}.chips{display:flex;flex-wrap:wrap;gap:.35rem}.chip{border-radius:99px;padding:.22rem .6rem;font-size:.875rem;font-weight:700;letter-spacing:.03em;line-height:1.35;text-transform:uppercase;background:#e7e1d6}.chip.danger{background:var(--danger);color:#fff}.chip.warn{background:var(--warn);color:#fff}.chip.soft{background:var(--soft);color:var(--accent-ink)}.chip.flag{background:var(--warn-soft);color:var(--warn);text-transform:none;letter-spacing:0;font-size:.875rem}.chip.policy{background:var(--danger-soft);color:var(--danger)}.chip.num{background:var(--accent-ink);color:#fff;letter-spacing:.02em;font-size:.875rem}.cardnum{color:var(--accent-ink);font-weight:800}h2{margin:.55rem 0 0;font-size:1.375rem;line-height:1.35;overflow-wrap:anywhere}.meta{margin:.2rem 0 0;color:var(--muted);font-size:.9375rem;line-height:1.5}.ask{margin-top:.8rem;background:#17241f;color:#f4f1ea;border-radius:1rem;padding:.75rem}.ask p{margin:.3rem 0 0;line-height:1.55}.kicker{margin:0;font-size:.875rem;letter-spacing:.08em;line-height:1.4;font-weight:700;text-transform:uppercase;color:var(--muted)}.ask .kicker{color:#9dcebf}.facts{display:grid;grid-template-columns:1fr 1fr;gap:.65rem .75rem;margin:.9rem 0 0}.facts dd{margin:.1rem 0 0;font-weight:650;overflow-wrap:anywhere;line-height:1.5;font-size:1.0625rem}.section{margin-top:.9rem}.quote,.send{margin:.35rem 0 0;border-radius:1rem;padding:.7rem .8rem;line-height:1.55;font-size:1.0625rem}.quote{background:#e7e1d6}.quote p{margin:0;font-family:Georgia,serif}.quote time,.when{color:var(--muted);font-size:.875rem;line-height:1.45}.send{border-left:3px solid var(--accent);background:#e7f3ee;font-family:Georgia,serif;white-space:pre-wrap}ul.clean{margin:.35rem 0 0;padding:0;list-style:none;display:grid;gap:.35rem}ul.clean li{display:flex;gap:.55rem;line-height:1.55;font-size:1.0625rem;overflow-wrap:anywhere}ul.clean li:before{content:"";width:.35rem;height:.35rem;margin-top:.45rem;border-radius:99px;background:var(--accent);flex:none}.deadline{font-weight:700;margin:.15rem 0 0}.deadline.overdue{color:var(--danger)}.deadline.soon{color:var(--warn)}.actions{display:grid;gap:.5rem;margin-top:.9rem;padding-top:.9rem;border-top:1px solid var(--line)}.pair{display:grid;grid-template-columns:1fr 1fr;gap:.5rem}.btn{min-height:3rem;border-radius:1rem;border:0;font-weight:700;font-size:1.0625rem;line-height:1.35}.btn.primary{background:var(--accent);color:#fff}.btn.ghost{background:#fff;color:var(--danger);border:1px solid color-mix(in srgb,var(--danger) 35%,white)}.btn.soft{background:var(--soft);color:var(--accent-ink)}.btn.ink{background:var(--ink);color:#f4f1ea}.btn:disabled{opacity:.55}textarea,input[type=password],input[type=email],input[type=search],select{width:100%;min-height:3rem;border-radius:1rem;border:1px solid var(--line);background:var(--card);padding:.7rem .8rem;font-size:1.0625rem;line-height:1.5}textarea{min-height:6rem}.hint,.error{margin:.35rem 0 0;font-size:.9375rem;line-height:1.5}.hint{color:var(--muted)}.error{color:var(--danger)}.empty{background:var(--card);border-radius:1.4rem;padding:2.2rem 1rem;text-align:center}.filters{display:grid;grid-template-columns:1fr 1fr;gap:.5rem;margin-top:1rem}.filters .wide{grid-column:1 / -1}details.card{padding:0}details summary{padding:.85rem 1rem}details .card{box-shadow:none;border-radius:0}.foot{margin:1.4rem 0 0;text-align:center;color:var(--muted);font-size:.875rem;line-height:1.5}.login{min-height:100dvh;display:flex;flex-direction:column;justify-content:flex-end;padding:2rem 0 2.5rem}.login p.lead{color:var(--muted);line-height:1.55;font-size:1.0625rem}.banner{position:fixed;left:50%;bottom:1rem;transform:translate(-50%);background:var(--ink);color:#f4f1ea;border:0;border-radius:99px;padding:.7rem 1rem;font-weight:700;z-index:6}@media(min-width:700px){.login{justify-content:center}}
-.media-section .kicker{margin-bottom:.45rem}.media-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.45rem}@media(min-width:700px){.media-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}.media-tile{position:relative;display:block;width:100%;aspect-ratio:1;margin:0;padding:0;border:0;border-radius:.85rem;overflow:hidden;background:#e7e1d6;color:inherit;appearance:none;-webkit-appearance:none}.media-tile img{width:100%;height:100%;object-fit:cover;display:block}.media-tile.media-solo{grid-column:1 / -1;aspect-ratio:4 / 3;max-height:16rem}.media-tile.media-video{grid-column:1 / -1;aspect-ratio:auto;min-height:4.5rem;display:flex;align-items:center;gap:.75rem;padding:.7rem .8rem;text-align:left;background:#1c1915;color:#f7f3ec}.media-play{flex:none;width:2.5rem;height:2.5rem;border-radius:99px;display:grid;place-items:center;background:var(--accent);color:#fff}.media-video-copy{display:grid;gap:.12rem;min-width:0}.media-video-name{font-weight:700;font-size:1.0625rem;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.media-video-caption{color:#d9d0c3;font-size:.9375rem;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.media-fallback{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.35rem;padding:.4rem;text-align:center;color:var(--muted);font-size:.875rem;line-height:1.4;font-weight:650}.media-fallback p{margin:0}.media-retry{border:0;background:var(--ink);color:#f4f1ea;border-radius:99px;min-height:2.25rem;padding:.3rem .75rem;font-size:.875rem;font-weight:700}.media-skel{animation:media-pulse 1.15s ease-in-out infinite}@keyframes media-pulse{50%{opacity:.45}}.media-lightbox{position:fixed;inset:0;z-index:40;display:flex;justify-content:center;align-items:center;background:rgba(14,12,10,.78);padding:max(.3rem,env(safe-area-inset-top)) max(.3rem,env(safe-area-inset-right)) max(.3rem,env(safe-area-inset-bottom)) max(.3rem,env(safe-area-inset-left));overflow:auto;-webkit-overflow-scrolling:touch}.media-sheet{width:96vw;max-width:calc(100vw - .6rem);max-height:calc(100dvh - .6rem);margin:auto;display:flex;flex-direction:column;gap:.28rem;background:#171410;color:#f7f3ec;border-radius:1rem;padding:.32rem .4rem .36rem;box-shadow:0 24px 70px rgba(0,0,0,.45)}.media-bar{display:flex;align-items:center;gap:.4rem;color:#f7f3ec;flex-wrap:nowrap;flex:none}.media-bar-copy{flex:1 1 auto;min-width:0;padding:0;display:flex;flex-wrap:wrap;align-items:baseline;column-gap:.5rem;row-gap:0}.media-lightbox-title{margin:0;font-weight:700;font-size:1.0625rem;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1 1 6rem;min-width:0}.media-lightbox-file{margin:0;color:#d9d0c3;font-size:.875rem;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1 1 100%;min-width:0}.media-lightbox-count{margin:0;color:#d9d0c3;font-size:.875rem;line-height:1.4;white-space:nowrap;flex:none}.media-close{flex:none;width:2.5rem;height:2.5rem;border:0;border-radius:99px;background:rgba(255,255,255,.14);color:#fff;display:grid;place-items:center}.media-open{flex:none;margin-left:auto;align-self:center;color:#fff;font-size:.9375rem;font-weight:700;text-decoration:underline;text-underline-offset:.18rem;min-height:2.5rem;display:flex;align-items:center;white-space:nowrap}.media-open.is-waiting{opacity:.4;text-decoration:none}.media-stage{width:94vw;max-width:100%;height:84vh;max-height:calc(100dvh - 7.4rem);min-height:min(12rem,46dvh);flex:1 1 auto;background:#0e0c0a;border-radius:.7rem;display:grid;overflow:hidden}.media-stage img,.media-stage video{width:100%;height:100%;max-width:100%;max-height:100%;min-width:0;min-height:0;object-fit:contain;object-position:center;display:block;background:#000;align-self:stretch;justify-self:stretch}.media-stage-status{margin:0;color:#f7f3ec;text-align:center;padding:1.25rem;display:grid;gap:.75rem;justify-items:center;align-self:center;justify-self:center}.media-nav{display:grid;grid-template-columns:1fr 1fr;gap:.4rem;flex:none}.media-nav button{min-height:2.5rem;border:0;border-radius:.85rem;background:#fbf8f3;color:var(--ink);font-weight:700}@media(max-width:699px){.media-lightbox{padding:max(.2rem,env(safe-area-inset-top)) max(.2rem,env(safe-area-inset-right)) max(.2rem,env(safe-area-inset-bottom)) max(.2rem,env(safe-area-inset-left))}.media-sheet{width:96vw;max-width:calc(100vw - .4rem);padding:.28rem 0 .32rem;gap:.22rem}.media-bar,.media-nav{padding-left:.5rem;padding-right:.5rem}.media-stage{width:96vw;height:82vh;max-height:calc(100dvh - 8.3rem)}.media-close{width:2.75rem;height:2.75rem}.media-open{min-height:2.75rem}.media-nav button{min-height:2.75rem}}.timeline{list-style:none;margin:.45rem 0 0;padding:0;display:grid;gap:.75rem}.timeline-item{position:relative;margin:0;padding:0 0 .05rem 1.2rem;min-width:0}.timeline-item:before{content:"";position:absolute;left:0;top:.42rem;width:.55rem;height:.55rem;border-radius:99px;background:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}.timeline>.timeline-item:not(:last-child):after{content:"";position:absolute;left:.24rem;top:1.15rem;bottom:-.9rem;width:2px;background:var(--line)}.timeline-when{display:block;font-size:.875rem;font-weight:700;color:var(--accent-ink);line-height:1.4}.timeline-text{margin:.12rem 0 0;font-size:1.0625rem;line-height:1.55;overflow-wrap:anywhere}.timeline-text strong{font-weight:700}.ask .timeline-when{color:#d7efe7}.ask .timeline-text{color:#f4f1ea}.ask .timeline-item:before{background:#9dcebf;box-shadow:0 0 0 3px rgba(157,206,191,.28)}.ask .timeline>.timeline-item:not(:last-child):after{background:rgba(244,241,234,.28)}.history-timeline{margin-top:1rem;gap:.9rem}.timeline-empty{list-style:none;margin:0;padding:0}.timeline-empty:before,.timeline-empty:after{display:none}.card p,.ask,.quote,.send,summary{overflow-wrap:anywhere}.media-tile:focus-visible,.media-close:focus-visible,.media-nav button:focus-visible,.media-open:focus-visible,.media-retry:focus-visible{outline:2px solid #7dcebb;outline-offset:2px}@media (prefers-reduced-motion:reduce){.media-skel{animation:none}}
+.media-section .kicker{margin-bottom:.45rem}.media-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.45rem}@media(min-width:700px){.media-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}.media-tile{position:relative;display:block;width:100%;aspect-ratio:1;margin:0;padding:0;border:0;border-radius:.85rem;overflow:hidden;background:#e7e1d6;color:inherit;appearance:none;-webkit-appearance:none}.media-tile img{width:100%;height:100%;object-fit:cover;display:block}.media-tile.media-solo{grid-column:1 / -1;aspect-ratio:4 / 3;max-height:16rem}.media-tile.media-video{grid-column:1 / -1;aspect-ratio:auto;min-height:4.5rem;display:flex;align-items:center;gap:.75rem;padding:.7rem .8rem;text-align:left;background:#1c1915;color:#f7f3ec}.media-play{flex:none;width:2.5rem;height:2.5rem;border-radius:99px;display:grid;place-items:center;background:var(--accent);color:#fff}.media-video-copy{display:grid;gap:.12rem;min-width:0}.media-video-name{font-weight:700;font-size:1.0625rem;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.media-video-caption{color:#d9d0c3;font-size:.9375rem;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.media-fallback{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.35rem;padding:.4rem;text-align:center;color:var(--muted);font-size:.875rem;line-height:1.4;font-weight:650}.media-fallback p{margin:0}.media-retry{border:0;background:var(--ink);color:#f4f1ea;border-radius:99px;min-height:2.25rem;padding:.3rem .75rem;font-size:.875rem;font-weight:700}.media-skel{animation:media-pulse 1.15s ease-in-out infinite}@keyframes media-pulse{50%{opacity:.45}}.media-lightbox{position:fixed;inset:0;z-index:40;width:100vw;height:100dvh;margin:0;padding:0;background:#000;overflow:hidden}.media-sheet{position:relative;width:100vw;height:100dvh;max-width:100vw;max-height:100dvh;margin:0;padding:0;background:#000;color:#f7f3ec;border-radius:0;box-shadow:none;overflow:hidden}.media-stage{width:100vw;height:100dvh;margin:0;padding:0;max-width:none;max-height:none;min-height:0;background:#000;border-radius:0;overflow:hidden;touch-action:pinch-zoom}.media-stage.is-zoomed{overflow:auto;-webkit-overflow-scrolling:touch;touch-action:pan-x pan-y pinch-zoom}.media-stage img,.media-stage video{width:100vw;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;object-fit:contain;object-position:center;display:block;background:#000;touch-action:pinch-zoom;user-select:none;-webkit-user-select:none}.media-stage img{cursor:zoom-in}.media-stage.is-zoomed img{width:200vw;height:200dvh;cursor:zoom-out;touch-action:pan-x pan-y pinch-zoom}.media-stage-status{margin:0;color:#f7f3ec;text-align:center;padding:1.25rem;display:grid;gap:.75rem;justify-items:center;align-content:center;min-height:100dvh}.media-float{position:absolute;z-index:4;top:0;left:0;right:0;display:flex;align-items:flex-start;gap:.4rem;margin:0;padding:max(.55rem,env(safe-area-inset-top)) max(.55rem,env(safe-area-inset-right)) 0 max(.55rem,env(safe-area-inset-left));pointer-events:none}.media-float>*{pointer-events:auto}.media-close{flex:none;width:2.25rem;height:2.25rem;margin:0;padding:0;border:0;border-radius:99px;background:rgba(20,16,12,.55);color:#fff;display:grid;place-items:center;-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}.media-pill{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:.45rem;margin:0;padding:.32rem .75rem;min-height:2.25rem;border-radius:99px;background:rgba(20,16,12,.55);color:#fff;-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}.media-lightbox-title{margin:0;font-weight:700;font-size:.9375rem;line-height:1.35;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1 1 auto}.media-lightbox-count{margin:0;flex:none;color:#f7f3ec;font-size:.875rem;font-weight:700;line-height:1.35;white-space:nowrap}.media-open{flex:none;margin:0;padding:.32rem .7rem;min-height:2.25rem;border-radius:99px;background:rgba(20,16,12,.55);color:#fff;font-size:.875rem;font-weight:700;line-height:1.3;text-decoration:none;display:flex;align-items:center;white-space:nowrap;-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}.media-open.is-waiting{opacity:.45}.media-arrow{position:absolute;z-index:4;top:50%;transform:translateY(-50%);width:2.5rem;height:2.5rem;margin:0;padding:0;border:0;border-radius:99px;background:rgba(20,16,12,.55);color:#fff;display:grid;place-items:center;-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}.media-arrow-prev{left:max(.55rem,env(safe-area-inset-left))}.media-arrow-next{right:max(.55rem,env(safe-area-inset-right))}.media-sheet.is-video .media-arrow{top:calc(50% - 1.6rem)}@media(max-height:520px){.media-sheet.is-video .media-arrow{top:auto;bottom:calc(4.75rem + env(safe-area-inset-bottom));transform:none}}@media(max-width:699px){.media-close,.media-arrow{width:2.75rem;height:2.75rem}.media-open,.media-pill{min-height:2.75rem}}.timeline{list-style:none;margin:.45rem 0 0;padding:0;display:grid;gap:.75rem}.timeline-item{position:relative;margin:0;padding:0 0 .05rem 1.2rem;min-width:0}.timeline-item:before{content:"";position:absolute;left:0;top:.42rem;width:.55rem;height:.55rem;border-radius:99px;background:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}.timeline>.timeline-item:not(:last-child):after{content:"";position:absolute;left:.24rem;top:1.15rem;bottom:-.9rem;width:2px;background:var(--line)}.timeline-when{display:block;font-size:.875rem;font-weight:700;color:var(--accent-ink);line-height:1.4}.timeline-text{margin:.12rem 0 0;font-size:1.0625rem;line-height:1.55;overflow-wrap:anywhere}.timeline-text strong{font-weight:700}.ask .timeline-when{color:#d7efe7}.ask .timeline-text{color:#f4f1ea}.ask .timeline-item:before{background:#9dcebf;box-shadow:0 0 0 3px rgba(157,206,191,.28)}.ask .timeline>.timeline-item:not(:last-child):after{background:rgba(244,241,234,.28)}.history-timeline{margin-top:1rem;gap:.9rem}.timeline-empty{list-style:none;margin:0;padding:0}.timeline-empty:before,.timeline-empty:after{display:none}.card p,.ask,.quote,.send,summary{overflow-wrap:anywhere}.media-tile:focus-visible,.media-close:focus-visible,.media-arrow:focus-visible,.media-open:focus-visible,.media-retry:focus-visible{outline:2px solid #7dcebb;outline-offset:2px}@media (prefers-reduced-motion:reduce){.media-skel{animation:none}}
 </style>
   </head>
   <body>
